@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HabitTracker</title>
+  <!-- Chart.js via CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #f5f7fa; color: #333; padding: 20px; max-width: 700px; margin: auto; }
+    .hidden { display: none !important; }
+    .section { margin: 20px 0; }
+    input, select, button { padding: 8px 12px; margin: 5px 0; border-radius: 6px; border: 1px solid #ccc; font-size: 1rem; }
+    button { background: #4a90d9; color: white; cursor: pointer; border: none; }
+    button.danger { background: #e04b4b; }
+    .habit-item { background: white; padding: 12px; margin: 8px 0; border-radius: 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .badge { font-size: 0.85rem; padding: 4px 8px; border-radius: 20px; background: #e0e7ff; color: #1e3a8a; }
+    .streak { font-weight: bold; color: #1a8a3f; }
+    #chart-container { width: 100%; max-width: 500px; margin: 20px auto; }
+    .category-select { display: flex; gap: 10px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <!-- Login Section -->
+  <div id="login-section" class="section">
+    <h2>🔐 Enter PIN</h2>
+    <input type="password" id="pin-input" maxlength="4" placeholder="4‑digit PIN" autofocus>
+    <button id="login-btn">Login</button>
+    <p style="font-size:0.9em; color:#666;">Demo PIN: 1234</p>
+  </div>
+
+  <!-- App Section (hidden until login) -->
+  <div id="app-section" class="hidden section">
+    <h1>📊 HabitTracker</h1>
+
+    <!-- Add Habit -->
+    <div class="section">
+      <h3>Add Habit</h3>
+      <input type="text" id="habit-name" placeholder="Habit name">
+      <select id="habit-category">
+        <option value="">-- Category --</option>
+        <option>Health</option>
+        <option>Fitness</option>
+        <option>Study</option>
+        <option>Sleep</option>
+        <option>Other</option>
+      </select>
+      <button id="add-habit-btn">Add</button>
+    </div>
+
+    <!-- Dashboard Chart -->
+    <div class="section">
+      <h3>Last 7 Days</h3>
+      <div id="chart-container">
+        <canvas id="habitChart"></canvas>
+      </div>
+    </div>
+
+    <!-- Habit list -->
+    <div class="section">
+      <h3>Your Habits</h3>
+      <div id="habits-list"></div>
+    </div>
+  </div>
+
+  <script>
+    // ---------- State ----------
+    const TOKEN_KEY = 'habit_tracker_token';
+    let token = sessionStorage.getItem(TOKEN_KEY);
+
+    // ---------- DOM elements ----------
+    const loginSection = document.getElementById('login-section');
+    const appSection = document.getElementById('app-section');
+    const pinInput = document.getElementById('pin-input');
+    const loginBtn = document.getElementById('login-btn');
+    const habitName = document.getElementById('habit-name');
+    const habitCategory = document.getElementById('habit-category');
+    const addBtn = document.getElementById('add-habit-btn');
+    const habitsListDiv = document.getElementById('habits-list');
+    let chartInstance = null;
+
+    // ---------- Auth ----------
+    if (token) {
+      showApp();
+    }
+
+    loginBtn.addEventListener('click', async () => {
+      const pin = pinInput.value.trim();
+      if (pin.length !== 4) return alert('Enter a 4‑digit PIN');
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          token = data.token;
+          sessionStorage.setItem(TOKEN_KEY, token);
+          showApp();
+        } else {
+          alert('Invalid PIN');
+        }
+      } catch (err) {
+        alert('Connection error');
+      }
+    });
+
+    function showApp() {
+      loginSection.classList.add('hidden');
+      appSection.classList.remove('hidden');
+      loadData();
+    }
+
+    function authHeaders() {
+      return { 'X-Token': token, 'Content-Type': 'application/json' };
+    }
+
+    // ---------- API calls ----------
+    async function loadData() {
+      await loadHabits();
+      await loadDashboard();
+    }
+
+    async function loadHabits() {
+      try {
+        const res = await fetch('/api/habits', { headers: authHeaders() });
+        if (res.status === 401) { logout(); return; }
+        const habits = await res.json();
+        renderHabits(habits);
+      } catch (e) { console.error(e); }
+    }
+
+    async function loadDashboard() {
+      try {
+        const res = await fetch('/api/dashboard', { headers: authHeaders() });
+        if (res.status === 401) { logout(); return; }
+        const data = await res.json();
+        renderChart(data.labels, data.completions);
+      } catch (e) { console.error(e); }
+    }
+
+    function logout() {
+      sessionStorage.removeItem(TOKEN_KEY);
+      token = null;
+      loginSection.classList.remove('hidden');
+      appSection.classList.add('hidden');
+    }
+
+    // ---------- Render habits ----------
+    function renderHabits(habits) {
+      habitsListDiv.innerHTML = '';
+      if (habits.length === 0) {
+        habitsListDiv.innerHTML = '<p>No habits yet. Add one!</p>';
+        return;
+      }
+      habits.forEach(h => {
+        const div = document.createElement('div');
+        div.className = 'habit-item';
+        div.innerHTML = `
+          <div>
+            <strong>${escapeHtml(h.name)}</strong>
+            <span class="badge">${escapeHtml(h.category)}</span>
+            <span class="streak">🔥 ${h.streak} day streak</span>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button onclick="completeHabit(${h.id})" ${h.completed_today ? 'disabled' : ''}>
+              ${h.completed_today ? '✅ Done' : 'Mark done'}
+            </button>
+            <button class="danger" onclick="deleteHabit(${h.id})">🗑️</button>
+          </div>
+        `;
+        habitsListDiv.appendChild(div);
+      });
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    async function completeHabit(id) {
+      await fetch(`/api/habits/${id}/complete`, { method: 'POST', headers: authHeaders() });
+      loadData();
+    }
+
+    async function deleteHabit(id) {
+      if (!confirm('Delete this habit?')) return;
+      await fetch(`/api/habits/${id}`, { method: 'DELETE', headers: authHeaders() });
+      loadData();
+    }
+
+    addBtn.addEventListener('click', async () => {
+      const name = habitName.value.trim();
+      const category = habitCategory.value;
+      if (!name) return alert('Habit name required');
+      if (!category) return alert('Category required');
+      await fetch('/api/habits', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ name, category })
+      });
+      habitName.value = '';
+      habitCategory.value = '';
+      loadData();
+    });
+
+    // ---------- Chart ----------
+    function renderChart(labels, completions) {
+      const ctx = document.getElementById('habitChart').getContext('2d');
+      if (chartInstance) chartInstance.destroy();
+      chartInstance = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: labels,
+          datasets: [{
+            label: 'Completions per day',
+            data: completions,
+            backgroundColor: '#4a90d9'
+          }]
+        },
+        options: {
+          scales: {
+            y: { beginAtZero: true, ticks: { stepSize: 1 } }
+          }
+        }
+      });
+    }
+  </script>
+</body>
+</html>
